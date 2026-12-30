@@ -3,13 +3,13 @@ package com.example.dds.core;
 import com.example.dds.analysis.StateAnalysis;
 import com.example.dds.model.State;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class TranspositionTable {
 
-    private final Map<CanonicalKey, StateAnalysis> map = new HashMap<>();
+    private final Map<CanonicalKey, StateAnalysis> map = new ConcurrentHashMap<>();
 
     public Optional<StateAnalysis> get(State state) {
         return Optional.ofNullable(map.get(CanonicalKey.from(state)));

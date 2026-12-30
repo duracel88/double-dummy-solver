@@ -16,6 +16,9 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -26,8 +29,8 @@ public final class Solver {
 
     private final Side declarerSide;
     private final TranspositionTable cache = new TranspositionTable();
-    private long statesExplored = 0;
-    private long cacheHits = 0;
+    private final AtomicLong statesExplored = new AtomicLong(0);
+    private final AtomicLong cacheHits = new AtomicLong(0);
 
     public Solver(Side declarerSide) {
         this.declarerSide = declarerSide;
@@ -38,14 +41,22 @@ public final class Solver {
     }
 
     public long statesExplored() {
-        return statesExplored;
+        return statesExplored.get();
     }
 
     public long cacheHits() {
-        return cacheHits;
+        return cacheHits.get();
     }
 
     public static SolveBoardResult solveBoard(SolverInput input) {
+        return runBoard(input, false);
+    }
+
+    public static SolveBoardResult solveBoardParallel(SolverInput input) {
+        return runBoard(input, true);
+    }
+
+    private static SolveBoardResult runBoard(SolverInput input, boolean parallel) {
         Side declarerSide = input.leader().side();
         int m = input.currentTrick().size();
         Player trickLeader = input.leader().ccwBy(m);
@@ -53,15 +64,21 @@ public final class Solver {
         Solver solver = new Solver(declarerSide);
 
         int handSize = input.hands().get(trickLeader).size();
-        LOG.info(() -> "Solving: leader=" + input.leader()
+        LOG.info(() -> "Solving" + (parallel ? " [parallel]" : "")
+                + ": leader=" + input.leader()
                 + " trump=" + input.trump()
                 + " currentTrick=" + input.currentTrick().size() + " cards"
                 + " handSize=" + handSize);
 
         long start = System.nanoTime();
-        SolveBoardResult result = (m == 0)
-                ? new FreshTrickResult(solver.solve(state))
-                : new PartialTrickResult(solver.exploreFollower(state, input.currentTrick(), m));
+        SolveBoardResult result;
+        if (m == 0) {
+            StateAnalysis a = parallel ? solver.solveParallelRoot(state) : solver.solve(state);
+            result = new FreshTrickResult(a);
+        } else {
+            // Partial-trick entry: parallel fan-out doesn't apply at mid-trick; run sequential.
+            result = new PartialTrickResult(solver.exploreFollower(state, input.currentTrick(), m));
+        }
         long elapsedMs = (System.nanoTime() - start) / 1_000_000;
 
         int declarerTricks = switch (result) {
@@ -69,8 +86,8 @@ public final class Solver {
             case PartialTrickResult ptr -> ptr.node().declarerTricks();
         };
         LOG.info(() -> "Solved: declarerTricks=" + declarerTricks
-                + " states=" + solver.statesExplored
-                + " cacheHits=" + solver.cacheHits
+                + " states=" + solver.statesExplored.get()
+                + " cacheHits=" + solver.cacheHits.get()
                 + " cacheSize=" + solver.cache.size()
                 + " time=" + elapsedMs + "ms");
         return result;
@@ -82,16 +99,15 @@ public final class Solver {
         }
         Optional<StateAnalysis> hit = cache.get(state);
         if (hit.isPresent()) {
-            cacheHits++;
+            cacheHits.incrementAndGet();
             return hit.get();
         }
 
-        statesExplored++;
-        if (LOG.isLoggable(Level.FINE) || statesExplored % PROGRESS_INTERVAL == 0) {
-            long count = statesExplored;
+        long n = statesExplored.incrementAndGet();
+        if (LOG.isLoggable(Level.FINE) || n % PROGRESS_INTERVAL == 0) {
             int tricksLeft = state.tricksRemaining();
-            LOG.info(() -> "  progress: explored=" + count
-                    + " cacheHits=" + cacheHits
+            LOG.info(() -> "  progress: explored=" + n
+                    + " cacheHits=" + cacheHits.get()
                     + " tricksRemainingAtBranch=" + tricksLeft);
         }
 
@@ -102,6 +118,42 @@ public final class Solver {
         for (CardGroup g : groups) {
             List<Card> playedSoFar = List.of(g.representative());
             perLeader.put(g, exploreFollower(state, playedSoFar, 1));
+        }
+
+        int agg = aggregate(leader, perLeader.values());
+        StateAnalysis result = new StateAnalysis(agg, leader, perLeader);
+        cache.put(state, result);
+        return result;
+    }
+
+    // Parallel variant: explore each leader card-group on a separate task.
+    // Recursive calls inside the branches go through the regular sequential solve()
+    // to avoid thread-explosion. The shared transposition table dedups overlap
+    // between branches (the value of having ONE shared cache, not one per task).
+    StateAnalysis solveParallelRoot(State state) {
+        if (state.tricksRemaining() == 0) {
+            return StateAnalysis.terminal();
+        }
+        Optional<StateAnalysis> hit = cache.get(state);
+        if (hit.isPresent()) {
+            cacheHits.incrementAndGet();
+            return hit.get();
+        }
+        statesExplored.incrementAndGet();
+
+        Player leader = state.leader();
+        List<CardGroup> groups = TrickRules.legalGroupsFor(state, leader, List.of());
+
+        // One task per group. Group-ordering preserved by stable-iteration LinkedHashMap fill.
+        ConcurrentMap<CardGroup, FollowerNode> results = new ConcurrentHashMap<>();
+        groups.parallelStream().forEach(g -> {
+            List<Card> playedSoFar = List.of(g.representative());
+            results.put(g, exploreFollower(state, playedSoFar, 1));
+        });
+
+        LinkedHashMap<CardGroup, FollowerNode> perLeader = new LinkedHashMap<>();
+        for (CardGroup g : groups) {
+            perLeader.put(g, results.get(g));
         }
 
         int agg = aggregate(leader, perLeader.values());

@@ -14,6 +14,8 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <jackson.version>2.18.2</jackson.version>
         <junit.version>5.11.4</junit.version>
+        <dds.parallel>false</dds.parallel>
+        <dds.progressInterval>10000</dds.progressInterval>
     </properties>
 
     <dependencies>
@@ -55,6 +57,25 @@
                             <mainClass>com.example.dds.cli.Main</mainClass>
                         </manifest>
                     </archive>
+                </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.5.0</version>
+                <configuration>
+                    <mainClass>com.example.dds.cli.Main</mainClass>
+                    <systemProperties>
+                        <systemProperty>
+                            <key>dds.parallel</key>
+                            <value>${dds.parallel}</value>
+                        </systemProperty>
+                        <systemProperty>
+                            <key>dds.progressInterval</key>
+                            <value>${dds.progressInterval}</value>
+                        </systemProperty>
+                    </systemProperties>
                 </configuration>
             </plugin>
         </plugins>

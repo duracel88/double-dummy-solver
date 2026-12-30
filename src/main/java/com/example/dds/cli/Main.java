@@ -39,7 +39,10 @@ public final class Main {
     public static String run(String inputJson) throws IOException {
         JsonCodec codec = new JsonCodec();
         SolverInput input = codec.parseInput(inputJson);
-        SolveBoardResult result = Solver.solveBoard(input);
+        boolean parallel = Boolean.getBoolean("dds.parallel");
+        SolveBoardResult result = parallel
+                ? Solver.solveBoardParallel(input)
+                : Solver.solveBoard(input);
         return codec.formatResult(result);
     }
 }
